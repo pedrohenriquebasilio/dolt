@@ -533,7 +533,9 @@ func (t *DoltTable) GetIndexes(ctx *sql.Context) ([]sql.Index, error) {
 		return nil, err
 	}
 
-	if !tableIsCacheable {
+	// Root-locked tables bind returned indexes to a historical root, so skip the
+	// session cache to avoid leaking that root to live reads or vice versa.
+	if !tableIsCacheable || t.lockedToRoot != nil {
 		tbl, err := t.schemaTable(ctx)
 		if err != nil {
 			return nil, err

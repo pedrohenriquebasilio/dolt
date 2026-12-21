@@ -2225,6 +2225,111 @@ SELECT n, CONCAT('val-', n) FROM seq`,
 			},
 		},
 	},
+	{
+		// https://github.com/dolthub/dolt/issues/13033
+		Name: "temporary table with primary key supports random sample",
+		SetUpScript: []string{
+			"CREATE TEMPORARY TABLE tt (a INT PRIMARY KEY, b VARCHAR(16))",
+			`INSERT INTO tt
+WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 20)
+SELECT n, CONCAT('v', n) FROM seq`,
+		},
+		Assertions: []queries.ScriptTestAssertion{
+			{
+				Query:    "SELECT COUNT(DISTINCT a), COUNT(*) FROM (SELECT a, b FROM tt ORDER BY RAND() LIMIT 2) s",
+				Expected: []sql.Row{{int64(2), int64(2)}},
+				ExpectedPlan: `Project
+ ├─ columns: [count(distinct s.a):1!null->COUNT(DISTINCT a):0, count(1):0!null->COUNT(*):0]
+ └─ GroupBy
+     ├─ select: COUNT(1 (bigint)), COUNT(DISTINCT s.a)
+     ├─ group: 
+     └─ SubqueryAlias
+         ├─ name: s
+         ├─ outerVisibility: false
+         ├─ isLateral: false
+         ├─ cacheable: false
+         ├─ colSet: (4,5)
+         ├─ tableId: 2
+         └─ RandomSample(tt, PRIMARY, 2)
+`,
+			},
+			{
+				Query:    "DELETE FROM tt WHERE a > 3",
+				Expected: []sql.Row{{types.NewOkResult(17)}},
+			},
+			{
+				Query:    "SELECT COUNT(*) FROM (SELECT a, b FROM tt ORDER BY RAND() LIMIT 1) s WHERE b = CONCAT('v', a)",
+				Expected: []sql.Row{{int64(1)}},
+			},
+			{
+				Query:    "DELETE FROM tt",
+				Expected: []sql.Row{{types.NewOkResult(3)}},
+			},
+			{
+				Query:    "SELECT a FROM tt ORDER BY RAND() LIMIT 1",
+				Expected: []sql.Row{},
+			},
+		},
+	},
+	{
+		// https://github.com/dolthub/dolt/issues/13034
+		Name: "random sample after indexed AS OF read uses current root",
+		SetUpScript: []string{
+			"CREATE TABLE s_asof (a INT PRIMARY KEY)",
+			"CALL dolt_commit('-Am', 'create empty s_asof')",
+			"INSERT INTO s_asof VALUES (1)",
+			"CALL dolt_commit('-am', 'seed one row')",
+		},
+		Assertions: []queries.ScriptTestAssertion{
+			{
+				Query:    "SELECT a FROM s_asof AS OF 'HEAD~1' WHERE a = 1",
+				Expected: []sql.Row{},
+			},
+			{
+				Query:    "INSERT INTO s_asof VALUES (2), (3), (4)",
+				Expected: []sql.Row{{types.NewOkResult(3)}},
+			},
+			{
+				Query:    "SELECT COUNT(DISTINCT a), COUNT(*) FROM (SELECT a FROM s_asof ORDER BY RAND() LIMIT 10) r",
+				Expected: []sql.Row{{int64(4), int64(4)}},
+			},
+			{
+				Query:    "DELETE FROM s_asof",
+				Expected: []sql.Row{{types.NewOkResult(4)}},
+			},
+			{
+				Query:    "SELECT a FROM s_asof WHERE a = 1",
+				Expected: []sql.Row{},
+			},
+			{
+				Query:    "SELECT COUNT(*) FROM (SELECT a FROM s_asof AS OF 'HEAD' ORDER BY RAND() LIMIT 1) r",
+				Expected: []sql.Row{{int64(1)}},
+			},
+		},
+	},
+	{
+		// https://github.com/dolthub/dolt/issues/13034
+		Name: "random sample after indexed dolt_history read uses current root",
+		SetUpScript: []string{
+			"CREATE TABLE s_hist (a INT PRIMARY KEY)",
+			"INSERT INTO s_hist VALUES (1)",
+			"CALL dolt_commit('-Am', 'seed one row')",
+		},
+		Assertions: []queries.ScriptTestAssertion{
+			{
+				Query:    "SELECT COUNT(*) FROM dolt_history_s_hist WHERE a = 1",
+				Expected: []sql.Row{{int64(1)}},
+			},
+			{
+				Query:    "INSERT INTO s_hist VALUES (2), (3), (4)",
+				Expected: []sql.Row{{types.NewOkResult(3)}},
+			},
+			{
+				Query:    "SELECT COUNT(DISTINCT a), COUNT(*) FROM (SELECT a FROM s_hist ORDER BY RAND() LIMIT 10) r",
+				Expected: []sql.Row{{int64(4), int64(4)}},
+			},
+		},
+	},
 }
 
 func makeLargeInsert(sz int) string {
